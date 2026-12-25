@@ -21,6 +21,64 @@
     DBInterface.close!(con)
 end
 
+@testset "Test decimal columns with several chunks and NULL values" begin
+    con = DBInterface.connect(DuckDB.DB)
+
+    # more rows than fit in one chunk, for each of the storage types of a decimal
+    n = 3 * Int(DuckDB.VECTOR_SIZE) + 7
+    for (width, scale, storage) in ((4, 1, Int16), (9, 2, Int32), (18, 3, Int64), (38, 4, Int128))
+        T = FixedDecimal{storage, scale}
+        # the values 0, -1, 2, -3, ... in units of the last decimal place
+        value = "(CASE WHEN i % 2 = 0 THEN i ELSE -i END / 10^$scale)::DECIMAL($width, $scale)"
+        expected = [reinterpret(T, storage(iseven(i) ? i : -i)) for i in 0:(n - 1)]
+
+        results = DBInterface.execute(con, "SELECT $value a FROM range($n) t(i) ORDER BY i")
+        a = Tables.columntable(results).a
+        @test eltype(a) <: FixedDecimal{storage}
+        @test a == expected
+
+        results =
+            DBInterface.execute(con, "SELECT CASE WHEN i % 5 <> 0 THEN $value END a FROM range($n) t(i) ORDER BY i")
+        a = Tables.columntable(results).a
+        @test nonmissingtype(eltype(a)) <: FixedDecimal{storage}
+        @test isequal(a, [i % 5 == 0 ? missing : expected[i + 1] for i in 0:(n - 1)])
+    end
+
+    DBInterface.close!(con)
+end
+
+@testset "Test nested decimals" begin
+    con = DBInterface.connect(DuckDB.DB)
+
+    results = DBInterface.execute(
+        con,
+        """
+        SELECT [1.25::DECIMAL(18, 2), NULL, -3.5::DECIMAL(18, 2)] l,
+            {'x': 1.25::DECIMAL(4, 2), 'y': -2.125::DECIMAL(38, 3)} s
+        """
+    )
+    row = only(Tables.rowtable(results))
+    @test isequal(row.l, [FixedDecimal{Int64, 2}(1.25), missing, FixedDecimal{Int64, 2}(-3.5)])
+    @test row.s == (x = FixedDecimal{Int16, 2}(1.25), y = FixedDecimal{Int128, 3}(-2.125))
+
+    DBInterface.close!(con)
+end
+
+@testset "Test that decimal conversion does not allocate for each value" begin
+    con = DBInterface.connect(DuckDB.DB)
+
+    n = 100_000
+    for width in (9, 18, 38)
+        query = "SELECT (i / 100)::DECIMAL($width, 2) a FROM range($n) t(i)"
+        Tables.columns(DBInterface.execute(con, query)) # compile
+        results = DBInterface.execute(con, query)
+        # some allocations for each chunk are expected, and more of them with --depwarn=yes, which Pkg.test uses
+        @test (@allocations Tables.columns(results)) < n ÷ 2
+    end
+
+    DBInterface.close!(con)
+end
+
 # test returning decimals in a table function
 function my_bind_function(info::DuckDB.BindInfo)
     DuckDB.add_result_column(info, "a", FixedDecimal{Int16, 0})
