@@ -179,3 +179,23 @@ CREATE TABLE large (x1 INT, x2 INT, x3 INT, x4 INT, x5 INT, x6 INT, x7 INT, x8 I
 
     DBInterface.close!(con)
 end
+
+@testset "Test enum columns with several chunks and NULL values" begin
+    con = DBInterface.connect(DuckDB.DB)
+    DBInterface.execute(con, "CREATE TYPE color AS ENUM ('red', 'green', 'blue')")
+
+    n = 3 * Int(DuckDB.VECTOR_SIZE) + 7
+    value = "(['red', 'green', 'blue'])[1 + i % 3]::color"
+    expected = [("red", "green", "blue")[1 + i % 3] for i in 0:(n - 1)]
+
+    results = DBInterface.execute(con, "SELECT $value a FROM range($n) t(i) ORDER BY i")
+    @test Tables.columntable(results).a == expected
+
+    results = DBInterface.execute(con, "SELECT CASE WHEN i % 5 <> 0 THEN $value END a FROM range($n) t(i) ORDER BY i")
+    @test isequal(Tables.columntable(results).a, [i % 5 == 0 ? missing : expected[i + 1] for i in 0:(n - 1)])
+
+    results = DBInterface.execute(con, "SELECT ['blue'::color, NULL, 'red'::color] a")
+    @test isequal(only(Tables.columntable(results).a), ["blue", missing, "red"])
+
+    DBInterface.close!(con)
+end

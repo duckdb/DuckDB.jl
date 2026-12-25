@@ -110,16 +110,16 @@ convert_uuid(column_data::ColumnConversionData, val::duckdb_hugeint) = convert(U
 
 
 function convert_enum(column_data::ColumnConversionData, val)::String
-    return column_data.conversion_data[val + 1]
+    dictionary = column_data.conversion_data::Vector{String}
+    return dictionary[val + 1]
 end
 
-function convert_decimal_hugeint(column_data::ColumnConversionData, val::duckdb_hugeint)
-    return Base.reinterpret(column_data.conversion_data, convert_hugeint(column_data, val))
-end
+# The decimal type is a type parameter, so that the conversion of each value does not need a dynamic dispatch
+struct ConvertDecimal{T <: FixedDecimal} <: Function end
 
-function convert_decimal(column_data::ColumnConversionData, val)
-    return Base.reinterpret(column_data.conversion_data, val)
-end
+(::ConvertDecimal{T})(column_data::ColumnConversionData, val) where {T} = Base.reinterpret(T, val)
+(::ConvertDecimal{T})(column_data::ColumnConversionData, val::duckdb_hugeint) where {T} =
+    Base.reinterpret(T, convert_hugeint(column_data, val))
 
 function convert_vector(
     column_data::ColumnConversionData,
@@ -482,9 +482,7 @@ end
 
 function init_conversion_loop(logical_type::LogicalType)
     type = get_type_id(logical_type)
-    if type == DUCKDB_TYPE_DECIMAL
-        return duckdb_type_to_julia_type(logical_type)
-    elseif type == DUCKDB_TYPE_ENUM
+    if type == DUCKDB_TYPE_ENUM
         return get_enum_dictionary(logical_type)
     elseif type == DUCKDB_TYPE_LIST || type == DUCKDB_TYPE_MAP
         child_type = get_list_child_type(logical_type)
@@ -556,12 +554,7 @@ function get_conversion_function(logical_type::LogicalType)::Function
     elseif type == DUCKDB_TYPE_UUID
         return convert_uuid
     elseif type == DUCKDB_TYPE_DECIMAL
-        internal_type_id = get_internal_type_id(logical_type)
-        if internal_type_id == DUCKDB_TYPE_HUGEINT
-            return convert_decimal_hugeint
-        else
-            return convert_decimal
-        end
+        return ConvertDecimal{duckdb_type_to_julia_type(logical_type)}()
     elseif type == DUCKDB_TYPE_ENUM
         return convert_enum
     else
